@@ -50,6 +50,33 @@ c4 00 00 00"
 const NG_BLOCK_UNK_BE: &[u8] = &hex!("12 34 56 78 00 00 00 10 12 34 56 78 00 00 00 10");
 const NG_BLOCK_UNK_LE: &[u8] = &hex!("12 34 56 78 10 00 00 00 12 34 56 78 10 00 00 00");
 
+// IDB with if_tsresol=6 and if_tsoffset=1, encoded as big-endian
+const NG_BLOCK_IDB_TSOFFSET1_BE: &[u8] = &hex!(
+    "
+00 00 00 01 00 00 00 2c 00 01 00 00 00 00 00 00
+00 09 00 01 06 00 00 00 00 0e 00 08 00 00 00 00
+00 00 00 01 00 00 00 00 00 00 00 2c
+"
+);
+
+// IDB with if_tsresol=6 and if_tsoffset=-2, encoded as big-endian
+const NG_BLOCK_IDB_TSOFFSET_NEG_BE: &[u8] = &hex!(
+    "
+00 00 00 01 00 00 00 2c 00 01 00 00 00 00 00 00
+00 09 00 01 06 00 00 00 00 0e 00 08 ff ff ff ff
+ff ff ff fe 00 00 00 00 00 00 00 2c
+"
+);
+
+// Same IDBs encoded as little-endian
+const NG_BLOCK_IDB_TSOFFSET1_LE: &[u8] = &hex!(
+    "
+01 00 00 00 2c 00 00 00 01 00 00 00 00 00 00 00
+09 00 01 00 06 00 00 00 0e 00 08 00 01 00 00 00
+00 00 00 00 00 00 00 00 2c 00 00 00
+"
+);
+
 #[test]
 fn ng_block_shb_be() {
     let input = &TEST016_BE[0..=95];
@@ -100,6 +127,35 @@ fn ng_block_idb_le() {
     assert_eq!(block.snaplen, 0);
     assert_eq!(block.if_tsresol, 6);
     assert_eq!(block.if_tsoffset, 0);
+}
+
+#[test]
+fn ng_block_idb_be_tsoffset() {
+    let (i, block) = parse_interfacedescriptionblock_be(NG_BLOCK_IDB_TSOFFSET1_BE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(block.block_type, IDB_MAGIC.swap_bytes());
+    assert_eq!(block.if_tsresol, 6);
+    assert_eq!(block.if_tsoffset, 1);
+    assert_eq!(block.if_tsoffset(), Some(Ok(1)));
+}
+
+#[test]
+fn ng_block_idb_be_tsoffset_negative() {
+    let (i, block) = parse_interfacedescriptionblock_be(NG_BLOCK_IDB_TSOFFSET_NEG_BE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(block.block_type, IDB_MAGIC.swap_bytes());
+    assert_eq!(block.if_tsoffset, -2);
+    assert_eq!(block.if_tsoffset(), Some(Ok(-2)));
+}
+
+#[test]
+fn ng_block_idb_le_tsoffset() {
+    let (i, block) = parse_interfacedescriptionblock_le(NG_BLOCK_IDB_TSOFFSET1_LE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(block.block_type, IDB_MAGIC);
+    assert_eq!(block.if_tsresol, 6);
+    assert_eq!(block.if_tsoffset, 1);
+    assert_eq!(block.if_tsoffset(), Some(Ok(1)));
 }
 
 #[test]

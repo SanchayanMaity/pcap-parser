@@ -131,6 +131,25 @@ impl PcapNGOption<'_> {
 
     /// Return the option value interpreted as i64, or an error
     ///
+    /// The value is decoded using the section endianness.
+    /// Option data length and declared must be exactly 8 bytes
+    pub(crate) fn as_i64(&self, big_endian: bool) -> Result<i64, PcapNGOptionError> {
+        if self.len != 8 {
+            return Err(PcapNGOptionError::InvalidLength);
+        }
+        <[u8; 8]>::try_from(self.value())
+            .map(|b| {
+                if big_endian {
+                    i64::from_be_bytes(b)
+                } else {
+                    i64::from_le_bytes(b)
+                }
+            })
+            .or(Err(PcapNGOptionError::InvalidLength))
+    }
+
+    /// Return the option value interpreted as i64, or an error
+    ///
     /// Option data length and declared must be exactly 8 bytes
     pub fn as_i64_le(&self) -> Result<i64, PcapNGOptionError> {
         if self.len != 8 {
@@ -242,11 +261,12 @@ pub(crate) fn options_get_as_u8(
     })
 }
 
-pub(crate) fn options_get_as_i64_le(
+pub(crate) fn options_get_as_i64(
     options: &[PcapNGOption],
     code: OptionCode,
+    big_endian: bool,
 ) -> Option<Result<i64, PcapNGOptionError>> {
-    options_find_map(options, code, |opt| opt.as_i64_le())
+    options_find_map(options, code, |opt| opt.as_i64(big_endian))
 }
 
 pub(crate) fn options_get_as_u64_le(

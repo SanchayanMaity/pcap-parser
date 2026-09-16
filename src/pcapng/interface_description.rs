@@ -24,6 +24,12 @@ pub struct InterfaceDescriptionBlock<'a> {
 }
 
 impl InterfaceDescriptionBlock<'_> {
+    /// Return true if the block is encoded as big-endian
+    #[inline]
+    pub(crate) fn big_endian(&self) -> bool {
+        self.block_type != IDB_MAGIC
+    }
+
     /// Decode the interface time resolution, in units per second
     ///
     /// Return the resolution, or `None` if the resolution is invalid (for ex. greater than `2^64`)
@@ -198,7 +204,7 @@ impl InterfaceDescriptionBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn if_tsoffset(&self) -> Option<Result<i64, PcapNGOptionError>> {
-        options_get_as_i64_le(&self.options, OptionCode::IfTsoffset)
+        options_get_as_i64(&self.options, OptionCode::IfTsoffset, self.big_endian())
     }
 }
 
@@ -224,7 +230,8 @@ impl<'a, En: PcapEndianness> PcapNGBlockParser<'a, En, InterfaceDescriptionBlock
         if block_len2 != block_len1 {
             return Err(Err::Error(E::from_error_kind(i, ErrorKind::Verify)));
         }
-        let (if_tsresol, if_tsoffset) = if_extract_tsoffset_and_tsresol(&options);
+        let (if_tsresol, if_tsoffset) =
+            if_extract_tsoffset_and_tsresol(&options, block_type != IDB_MAGIC);
         let block = InterfaceDescriptionBlock {
             block_type,
             block_len1,
