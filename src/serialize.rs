@@ -143,6 +143,8 @@ impl ToVec for SectionHeaderBlock<'_> {
 impl ToVec for InterfaceDescriptionBlock<'_> {
     /// Check and correct all fields: use magic, set time resolution and fix lengths fields
     fn fix(&mut self) {
+        // the byte order must be read before the block type is overwritten
+        let big_endian = self.big_endian();
         self.block_type = IDB_MAGIC;
         self.reserved = 0;
         // check time resolutopn
@@ -154,17 +156,27 @@ impl ToVec for InterfaceDescriptionBlock<'_> {
                 value: Cow::Owned(tsresol_bytes),
             });
         }
-        if !self
+        // A block read from a big-endian section has raw option bytes in that byte order:
+        // rewrite them from the decoded field. For little-endian blocks, keep the option
+        // as-is so direct edits to `options` are not discarded.
+        let tsoffset_bytes = self.if_tsoffset.to_le_bytes();
+        match self
             .options
-            .iter()
-            .any(|o| o.code == OptionCode::IfTsoffset)
+            .iter_mut()
+            .find(|o| o.code == OptionCode::IfTsoffset)
         {
-            let tsoffset_bytes = self.if_tsoffset.to_le_bytes();
-            self.options.push(PcapNGOption {
-                code: OptionCode::IfTsoffset,
-                len: 8,
-                value: Cow::Owned(tsoffset_bytes.to_vec()),
-            });
+            Some(opt) if big_endian => {
+                opt.len = 8;
+                opt.value = Cow::Owned(tsoffset_bytes.to_vec());
+            }
+            Some(_) => (),
+            None => {
+                self.options.push(PcapNGOption {
+                    code: OptionCode::IfTsoffset,
+                    len: 8,
+                    value: Cow::Owned(tsoffset_bytes.to_vec()),
+                });
+            }
         }
         fix_options(&mut self.options);
         // fix length
@@ -488,6 +500,8 @@ impl ToVec for Block<'_> {
 mod tests {
     use std::borrow::Cow;
 
+    use hex_literal::hex;
+
     use crate::pcap::tests::PCAP_HDR;
     use crate::pcap::{parse_pcap_frame, parse_pcap_header};
     use crate::pcapng::*;
@@ -630,6 +644,57 @@ mod tests {
         let res = parse_interfacedescriptionblock_le(&v);
         assert!(res.is_ok());
     }
+
+    // Regression test: a big-endian IDB must be re-serialized as a valid
+    // little-endian block, i.e. the if_tsoffset option value must be re-encoded
+    #[test]
+    fn test_serialize_idb_be_tsoffset() {
+        // big-endian IDB with if_tsresol=6 and if_tsoffset=1
+        const IDB_BE: &[u8] = &hex!(
+            "
+00 00 00 01 00 00 00 2c 00 01 00 00 00 00 00 00
+00 09 00 01 06 00 00 00 00 0e 00 08 00 00 00 00
+00 00 00 01 00 00 00 00 00 00 00 2c
+"
+        );
+        let (rem, mut idb) = parse_interfacedescriptionblock_be(IDB_BE).expect("parse be");
+        assert!(rem.is_empty());
+        assert_eq!(idb.if_tsoffset, 1);
+
+        let v = idb.to_vec().expect("serialize");
+        let (rem, idb_le) = parse_interfacedescriptionblock_le(&v).expect("parse le");
+        assert!(rem.is_empty());
+        assert_eq!(idb_le.if_tsoffset, 1);
+        assert_eq!(idb_le.if_tsoffset(), Some(Ok(1)));
+    }
+
+    #[test]
+    fn test_serialize_idb_le_keeps_tsoffset_option() {
+        // little-endian IDB with if_tsresol=6 and if_tsoffset=1
+        const IDB_LE: &[u8] = &hex!(
+            "
+01 00 00 00 2c 00 00 00 01 00 00 00 00 00 00 00
+09 00 01 00 06 00 00 00 0e 00 08 00 01 00 00 00
+00 00 00 00 00 00 00 00 2c 00 00 00
+"
+        );
+        let (rem, mut idb) = parse_interfacedescriptionblock_le(IDB_LE).expect("parse le");
+        assert!(rem.is_empty());
+        assert_eq!(idb.if_tsoffset, 1);
+        // edit the option directly, leaving the decoded field unchanged
+        let opt = idb
+            .options
+            .iter_mut()
+            .find(|o| o.code == OptionCode::IfTsoffset)
+            .expect("if_tsoffset option");
+        opt.value = Cow::Owned(42_i64.to_le_bytes().to_vec());
+
+        let v = idb.to_vec().expect("serialize");
+        let (rem, serialized) = parse_interfacedescriptionblock_le(&v).expect("parse le");
+        assert!(rem.is_empty());
+        assert_eq!(serialized.if_tsoffset(), Some(Ok(42)));
+    }
+
     #[test]
     fn test_serialize_epb() {
         let (rem, pkt) = parse_block_le(FRAME_PCAPNG_EPB).expect("packet creation failed");
