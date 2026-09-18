@@ -122,7 +122,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc(test(
     no_crate_inject,
-    attr(deny(warnings/*, rust_2018_idioms*/), allow(dead_code, unused_variables))
+    attr(deny(warnings/*, rust_2018_idioms*/), allow(dead_code, unused_variables, unused_assignments))
 ))]
 
 mod utils;

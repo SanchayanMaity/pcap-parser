@@ -28,6 +28,7 @@ pub(crate) struct CurrentSectionInfo {
 ///     num_blocks += 1;
 /// }
 /// println!("{} blocks", num_blocks);
+/// ```
 pub struct PcapNGSlice<'a> {
     info: CurrentSectionInfo,
     // remaining (unparsed) data
