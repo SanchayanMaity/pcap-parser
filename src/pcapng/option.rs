@@ -34,9 +34,12 @@ impl debug OptionCode {
     IfSpeed = 8,
     IsbUsrDeliv = 8,
     IfTsresol = 9,
+    IfTzone = 10,
     IfFilter = 11,
     IfOs = 12,
     IfTsoffset = 14,
+    IfTxSpeed = 16,
+    IfRxSpeed = 17,
     Custom2988 = 2988,
     Custom2989 = 2989,
     Custom19372 = 19372,
@@ -61,6 +64,68 @@ impl fmt::Display for PcapNGOptionError {
 }
 
 impl std::error::Error for PcapNGOptionError {}
+
+/// The byte order used to encode the integer values of a section
+///
+/// Integer fields of blocks and options are stored using the byte order of the section they
+/// belong to. The byte order of a section is given by its Section Header Block, and the value
+/// is available using [InterfaceDescriptionBlock::endian](super::InterfaceDescriptionBlock::endian)
+/// or [InterfaceStatisticsBlock::endian](super::InterfaceStatisticsBlock::endian).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PcapNGEndianness {
+    /// Little-endian
+    LittleEndian,
+    /// Big-endian
+    BigEndian,
+}
+
+impl PcapNGEndianness {
+    /// Return the byte order of a block, given its block type field and expected magic
+    ///
+    /// Parsers read the block type field as raw little-endian octets, so a block type equal to
+    /// the byte-swapped magic means the block was read from a big-endian section. The returned
+    /// value is only meaningful for blocks obtained from a parser function.
+    #[inline]
+    pub(crate) const fn from_block_type(block_type: u32, magic: u32) -> Self {
+        if block_type == magic.swap_bytes() {
+            PcapNGEndianness::BigEndian
+        } else {
+            PcapNGEndianness::LittleEndian
+        }
+    }
+
+    #[inline]
+    pub(crate) fn i32_from_bytes(self, b: [u8; 4]) -> i32 {
+        match self {
+            PcapNGEndianness::LittleEndian => i32::from_le_bytes(b),
+            PcapNGEndianness::BigEndian => i32::from_be_bytes(b),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn u32_from_bytes(self, b: [u8; 4]) -> u32 {
+        match self {
+            PcapNGEndianness::LittleEndian => u32::from_le_bytes(b),
+            PcapNGEndianness::BigEndian => u32::from_be_bytes(b),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn i64_from_bytes(self, b: [u8; 8]) -> i64 {
+        match self {
+            PcapNGEndianness::LittleEndian => i64::from_le_bytes(b),
+            PcapNGEndianness::BigEndian => i64::from_be_bytes(b),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn u64_from_bytes(self, b: [u8; 8]) -> u64 {
+        match self {
+            PcapNGEndianness::LittleEndian => u64::from_le_bytes(b),
+            PcapNGEndianness::BigEndian => u64::from_be_bytes(b),
+        }
+    }
+}
 
 /// A PcapNG option
 #[derive(Debug)]
@@ -105,71 +170,95 @@ impl PcapNGOption<'_> {
             .and_then(|b| std::str::from_utf8(b).or(Err(PcapNGOptionError::Utf8Error)))
     }
 
-    /// Return the option value interpreted as i32, or an error
+    /// Return the option value interpreted as u8, or an error
     ///
-    /// Option data length and declared must be exactly 4 bytes
+    /// Option data length and declared length must be exactly 1 byte
+    pub fn as_u8(&self) -> Result<u8, PcapNGOptionError> {
+        match self.value().first() {
+            Some(&b) if self.len == 1 => Ok(b),
+            _ => Err(PcapNGOptionError::InvalidLength),
+        }
+    }
+
+    /// Return the option value, as an array of `N` bytes, or an error
+    ///
+    /// Option data length and declared length must be exactly `N` bytes
+    fn as_array<const N: usize>(&self) -> Result<[u8; N], PcapNGOptionError> {
+        if usize::from(self.len) != N {
+            return Err(PcapNGOptionError::InvalidLength);
+        }
+        <[u8; N]>::try_from(self.value()).or(Err(PcapNGOptionError::InvalidLength))
+    }
+
+    /// Return the option value interpreted as i32, using the given byte order, or an error
+    ///
+    /// Option data length and declared length must be exactly 4 bytes
+    pub fn as_i32(&self, endian: PcapNGEndianness) -> Result<i32, PcapNGOptionError> {
+        self.as_array::<4>().map(|b| endian.i32_from_bytes(b))
+    }
+
+    /// Return the option value interpreted as i32 (little-endian), or an error
+    ///
+    /// Option data length and declared length must be exactly 4 bytes
+    #[inline]
     pub fn as_i32_le(&self) -> Result<i32, PcapNGOptionError> {
-        if self.len != 4 {
-            return Err(PcapNGOptionError::InvalidLength);
-        }
-        <[u8; 4]>::try_from(self.value())
-            .map(i32::from_le_bytes)
-            .or(Err(PcapNGOptionError::InvalidLength))
+        self.as_i32(PcapNGEndianness::LittleEndian)
     }
 
-    /// Return the option value interpreted as u32, or an error
+    /// Return the option value interpreted as u32, using the given byte order, or an error
     ///
-    /// Option data length and declared must be exactly 4 bytes
+    /// Option data length and declared length must be exactly 4 bytes
+    pub fn as_u32(&self, endian: PcapNGEndianness) -> Result<u32, PcapNGOptionError> {
+        self.as_array::<4>().map(|b| endian.u32_from_bytes(b))
+    }
+
+    /// Return the option value interpreted as u32 (little-endian), or an error
+    ///
+    /// Option data length and declared length must be exactly 4 bytes
+    #[inline]
     pub fn as_u32_le(&self) -> Result<u32, PcapNGOptionError> {
-        if self.len != 4 {
-            return Err(PcapNGOptionError::InvalidLength);
-        }
-        <[u8; 4]>::try_from(self.value())
-            .map(u32::from_le_bytes)
-            .or(Err(PcapNGOptionError::InvalidLength))
+        self.as_u32(PcapNGEndianness::LittleEndian)
     }
 
-    /// Return the option value interpreted as i64, or an error
+    /// Return the option value interpreted as i64, using the given byte order, or an error
     ///
-    /// The value is decoded using the section endianness.
-    /// Option data length and declared must be exactly 8 bytes
-    pub(crate) fn as_i64(&self, big_endian: bool) -> Result<i64, PcapNGOptionError> {
-        if self.len != 8 {
-            return Err(PcapNGOptionError::InvalidLength);
-        }
-        <[u8; 8]>::try_from(self.value())
-            .map(|b| {
-                if big_endian {
-                    i64::from_be_bytes(b)
-                } else {
-                    i64::from_le_bytes(b)
-                }
-            })
-            .or(Err(PcapNGOptionError::InvalidLength))
+    /// Option data length and declared length must be exactly 8 bytes
+    pub fn as_i64(&self, endian: PcapNGEndianness) -> Result<i64, PcapNGOptionError> {
+        self.as_array::<8>().map(|b| endian.i64_from_bytes(b))
     }
 
-    /// Return the option value interpreted as i64, or an error
+    /// Return the option value interpreted as i64 (little-endian), or an error
     ///
-    /// Option data length and declared must be exactly 8 bytes
+    /// Option data length and declared length must be exactly 8 bytes
+    #[inline]
     pub fn as_i64_le(&self) -> Result<i64, PcapNGOptionError> {
-        if self.len != 8 {
-            return Err(PcapNGOptionError::InvalidLength);
-        }
-        <[u8; 8]>::try_from(self.value())
-            .map(i64::from_le_bytes)
-            .or(Err(PcapNGOptionError::InvalidLength))
+        self.as_i64(PcapNGEndianness::LittleEndian)
     }
 
-    /// Return the option value interpreted as u64, or an error
+    /// Return the option value interpreted as u64, using the given byte order, or an error
     ///
-    /// Option data length and declared must be exactly 8 bytes
+    /// Option data length and declared length must be exactly 8 bytes
+    pub fn as_u64(&self, endian: PcapNGEndianness) -> Result<u64, PcapNGOptionError> {
+        self.as_array::<8>().map(|b| endian.u64_from_bytes(b))
+    }
+
+    /// Return the option value interpreted as u64 (little-endian), or an error
+    ///
+    /// Option data length and declared length must be exactly 8 bytes
+    #[inline]
     pub fn as_u64_le(&self) -> Result<u64, PcapNGOptionError> {
-        if self.len != 8 {
-            return Err(PcapNGOptionError::InvalidLength);
-        }
-        <[u8; 8]>::try_from(self.value())
-            .map(u64::from_le_bytes)
-            .or(Err(PcapNGOptionError::InvalidLength))
+        self.as_u64(PcapNGEndianness::LittleEndian)
+    }
+
+    /// Return the option value interpreted as a timestamp (two 32-bit values),
+    /// using the given byte order, or an error
+    ///
+    /// Option data length and declared length must be exactly 8 bytes
+    pub fn as_ts(&self, endian: PcapNGEndianness) -> Result<(u32, u32), PcapNGOptionError> {
+        let b = self.as_array::<8>()?;
+        let ts_high = endian.u32_from_bytes([b[0], b[1], b[2], b[3]]);
+        let ts_low = endian.u32_from_bytes([b[4], b[5], b[6], b[7]]);
+        Ok((ts_high, ts_low))
     }
 }
 
@@ -251,47 +340,29 @@ pub(crate) fn options_get_as_u8(
     options: &[PcapNGOption],
     code: OptionCode,
 ) -> Option<Result<u8, PcapNGOptionError>> {
-    options_find_map(options, code, |opt| {
-        let value = opt.value();
-        if opt.len == 1 && !value.is_empty() {
-            Ok(value[0])
-        } else {
-            Err(PcapNGOptionError::InvalidLength)
-        }
-    })
+    options_find_map(options, code, |opt| opt.as_u8())
 }
 
 pub(crate) fn options_get_as_i64(
     options: &[PcapNGOption],
     code: OptionCode,
-    big_endian: bool,
+    endian: PcapNGEndianness,
 ) -> Option<Result<i64, PcapNGOptionError>> {
-    options_find_map(options, code, |opt| opt.as_i64(big_endian))
+    options_find_map(options, code, |opt| opt.as_i64(endian))
 }
 
-pub(crate) fn options_get_as_u64_le(
+pub(crate) fn options_get_as_u64(
     options: &[PcapNGOption],
     code: OptionCode,
+    endian: PcapNGEndianness,
 ) -> Option<Result<u64, PcapNGOptionError>> {
-    options_find_map(options, code, |opt| opt.as_u64_le())
+    options_find_map(options, code, |opt| opt.as_u64(endian))
 }
 
 pub(crate) fn options_get_as_ts(
     options: &[PcapNGOption],
     code: OptionCode,
+    endian: PcapNGEndianness,
 ) -> Option<Result<(u32, u32), PcapNGOptionError>> {
-    options_find_map(options, code, |opt| {
-        let value = opt.value();
-        if opt.len == 8 && value.len() == 8 {
-            let bytes_ts_high =
-                <[u8; 4]>::try_from(&value[..4]).or(Err(PcapNGOptionError::InvalidLength))?;
-            let bytes_ts_low =
-                <[u8; 4]>::try_from(&value[4..8]).or(Err(PcapNGOptionError::InvalidLength))?;
-            let ts_high = u32::from_le_bytes(bytes_ts_high);
-            let ts_low = u32::from_le_bytes(bytes_ts_low);
-            Ok((ts_high, ts_low))
-        } else {
-            Err(PcapNGOptionError::InvalidLength)
-        }
-    })
+    options_find_map(options, code, |opt| opt.as_ts(endian))
 }

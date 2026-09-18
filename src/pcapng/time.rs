@@ -1,6 +1,6 @@
 use std::convert::TryFrom;
 
-use super::{OptionCode, PcapNGOption};
+use super::{OptionCode, PcapNGEndianness, PcapNGOption};
 
 /// Compute the timestamp resolution, in units per second
 ///
@@ -28,9 +28,8 @@ pub fn build_ts_resolution(ts_resol: u8) -> Option<u64> {
 /// Given the timestamp parameters, return the timestamp seconds and fractional part (in resolution
 /// units)
 pub fn build_ts(ts_high: u32, ts_low: u32, ts_offset: u64, resolution: u64) -> (u32, u32) {
-    let if_tsoffset = ts_offset;
     let ts: u64 = ((ts_high as u64) << 32) | (ts_low as u64);
-    let ts_sec = (if_tsoffset + (ts / resolution)) as u32;
+    let ts_sec = (ts_offset + (ts / resolution)) as u32;
     let ts_fractional = (ts % resolution) as u32;
     (ts_sec, ts_fractional)
 }
@@ -47,28 +46,39 @@ pub fn build_ts_f64(ts_high: u32, ts_low: u32, ts_offset: u64, resolution: u64) 
     ts_sec as f64 + ((ts_fractional as f64) / (resolution as f64))
 }
 
+/// Extract the values of the `if_tsresol` and `if_tsoffset` options
+///
+/// Options with a non-standard length are decoded from the available bytes, keeping the
+/// tolerance of previous releases. If no value can be decoded, the default is kept
+/// (respectively 10^-6 s and 0 s).
 pub(crate) fn if_extract_tsoffset_and_tsresol(
     options: &[PcapNGOption],
-    big_endian: bool,
+    endian: PcapNGEndianness,
 ) -> (u8, i64) {
     let mut if_tsresol: u8 = 6;
     let mut if_tsoffset: i64 = 0;
     for opt in options {
         match opt.code {
             OptionCode::IfTsresol => {
-                if !opt.value.is_empty() {
-                    if_tsresol = opt.value[0];
+                // The spec declares a length of 1. Some writers use a wider integer; take the
+                // least significant octet, which is the first one in little-endian order and
+                // the last one in big-endian order.
+                if let Ok(value) = opt.as_bytes() {
+                    let octet = match endian {
+                        PcapNGEndianness::LittleEndian => value.first(),
+                        PcapNGEndianness::BigEndian => value.last(),
+                    };
+                    if let Some(&octet) = octet {
+                        if_tsresol = octet;
+                    }
                 }
             }
             OptionCode::IfTsoffset => {
-                if opt.value.len() >= 8 {
-                    let int_bytes =
-                        <[u8; 8]>::try_from(&opt.value[..8]).expect("Convert bytes to i64");
-                    if_tsoffset = if big_endian {
-                        i64::from_be_bytes(int_bytes)
-                    } else {
-                        i64::from_le_bytes(int_bytes)
-                    };
+                // The spec declares a length of 8. Keep accepting longer values, as before.
+                if opt.value().len() >= 8 {
+                    let bytes = <[u8; 8]>::try_from(&opt.value()[..8])
+                        .expect("slice of 8 bytes");
+                    if_tsoffset = endian.i64_from_bytes(bytes);
                 }
             }
             _ => (),

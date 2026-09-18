@@ -18,6 +18,14 @@ pub struct InterfaceStatisticsBlock<'a> {
 }
 
 impl InterfaceStatisticsBlock<'_> {
+    /// Return the byte order of the section this block belongs to
+    ///
+    /// Integer options (`isb_starttime`, `isb_ifrecv`, ...) are encoded using this byte order.
+    #[inline]
+    pub fn endian(&self) -> PcapNGEndianness {
+        PcapNGEndianness::from_block_type(self.block_type, ISB_MAGIC)
+    }
+
     /// Return the `isb_starttime` option value, if present
     ///
     /// The returned value is `(ts_high,ts_low)`. To convert to a full timestamp,
@@ -29,7 +37,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_starttime(&self) -> Option<Result<(u32, u32), PcapNGOptionError>> {
-        options_get_as_ts(&self.options, OptionCode::IsbStartTime)
+        options_get_as_ts(&self.options, OptionCode::IsbStartTime, self.endian())
     }
 
     /// Return the `isb_endtime` option value, if present
@@ -43,7 +51,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_endtime(&self) -> Option<Result<(u32, u32), PcapNGOptionError>> {
-        options_get_as_ts(&self.options, OptionCode::IsbEndTime)
+        options_get_as_ts(&self.options, OptionCode::IsbEndTime, self.endian())
     }
 
     /// Return the `isb_ifrecv` option value, if present
@@ -53,7 +61,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_ifrecv(&self) -> Option<Result<u64, PcapNGOptionError>> {
-        options_get_as_u64_le(&self.options, OptionCode::IsbIfRecv)
+        options_get_as_u64(&self.options, OptionCode::IsbIfRecv, self.endian())
     }
 
     /// Return the `isb_ifdrop` option value, if present
@@ -63,7 +71,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_ifdrop(&self) -> Option<Result<u64, PcapNGOptionError>> {
-        options_get_as_u64_le(&self.options, OptionCode::IsbIfDrop)
+        options_get_as_u64(&self.options, OptionCode::IsbIfDrop, self.endian())
     }
 
     /// Return the `isb_filteraccept` option value, if present
@@ -73,7 +81,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_filteraccept(&self) -> Option<Result<u64, PcapNGOptionError>> {
-        options_get_as_u64_le(&self.options, OptionCode::IsbFilterAccept)
+        options_get_as_u64(&self.options, OptionCode::IsbFilterAccept, self.endian())
     }
 
     /// Return the `isb_osdrop` option value, if present
@@ -83,7 +91,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_osdrop(&self) -> Option<Result<u64, PcapNGOptionError>> {
-        options_get_as_u64_le(&self.options, OptionCode::IsbOsDrop)
+        options_get_as_u64(&self.options, OptionCode::IsbOsDrop, self.endian())
     }
 
     /// Return the `isb_usrdeliv` option value, if present
@@ -93,7 +101,7 @@ impl InterfaceStatisticsBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn isb_usrdeliv(&self) -> Option<Result<u64, PcapNGOptionError>> {
-        options_get_as_u64_le(&self.options, OptionCode::IsbUsrDeliv)
+        options_get_as_u64(&self.options, OptionCode::IsbUsrDeliv, self.endian())
     }
 }
 

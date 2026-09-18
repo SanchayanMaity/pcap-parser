@@ -144,7 +144,7 @@ impl ToVec for InterfaceDescriptionBlock<'_> {
     /// Check and correct all fields: use magic, set time resolution and fix lengths fields
     fn fix(&mut self) {
         // the byte order must be read before the block type is overwritten
-        let big_endian = self.big_endian();
+        let big_endian = self.endian() == PcapNGEndianness::BigEndian;
         self.block_type = IDB_MAGIC;
         self.reserved = 0;
         // check time resolutopn

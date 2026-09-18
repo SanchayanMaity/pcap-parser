@@ -24,10 +24,12 @@ pub struct InterfaceDescriptionBlock<'a> {
 }
 
 impl InterfaceDescriptionBlock<'_> {
-    /// Return true if the block is encoded as big-endian
+    /// Return the byte order of the section this block belongs to
+    ///
+    /// Integer options (`if_speed`, `if_tsoffset`, ...) are encoded using this byte order.
     #[inline]
-    pub(crate) fn big_endian(&self) -> bool {
-        self.block_type != IDB_MAGIC
+    pub fn endian(&self) -> PcapNGEndianness {
+        PcapNGEndianness::from_block_type(self.block_type, IDB_MAGIC)
     }
 
     /// Decode the interface time resolution, in units per second
@@ -38,7 +40,10 @@ impl InterfaceDescriptionBlock<'_> {
         build_ts_resolution(self.if_tsresol)
     }
 
-    /// Return the interface timestamp offset
+    /// Return the interface timestamp offset, in seconds
+    ///
+    /// The value is signed, and must be added to the timestamps of the packets captured on this
+    /// interface. It can be passed directly to [`crate::EnhancedPacketBlock::decode_ts`].
     #[inline]
     pub fn ts_offset(&self) -> i64 {
         self.if_tsoffset
@@ -174,7 +179,7 @@ impl InterfaceDescriptionBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn if_speed(&self) -> Option<Result<u64, PcapNGOptionError>> {
-        options_get_as_u64_le(&self.options, OptionCode::IfSpeed)
+        options_get_as_u64(&self.options, OptionCode::IfSpeed, self.endian())
     }
 
     /// Return the `if_tsresol` option value, if present
@@ -204,7 +209,7 @@ impl InterfaceDescriptionBlock<'_> {
     /// Returns `None` if option is not present, `Some(Ok(value))` if the value is present and valid,
     /// or `Some(Err(_))` if value is present but invalid
     pub fn if_tsoffset(&self) -> Option<Result<i64, PcapNGOptionError>> {
-        options_get_as_i64(&self.options, OptionCode::IfTsoffset, self.big_endian())
+        options_get_as_i64(&self.options, OptionCode::IfTsoffset, self.endian())
     }
 }
 
@@ -230,8 +235,10 @@ impl<'a, En: PcapEndianness> PcapNGBlockParser<'a, En, InterfaceDescriptionBlock
         if block_len2 != block_len1 {
             return Err(Err::Error(E::from_error_kind(i, ErrorKind::Verify)));
         }
-        let (if_tsresol, if_tsoffset) =
-            if_extract_tsoffset_and_tsresol(&options, block_type != IDB_MAGIC);
+        let (if_tsresol, if_tsoffset) = if_extract_tsoffset_and_tsresol(
+            &options,
+            PcapNGEndianness::from_block_type(block_type, IDB_MAGIC),
+        );
         let block = InterfaceDescriptionBlock {
             block_type,
             block_len1,

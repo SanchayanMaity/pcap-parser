@@ -77,6 +77,55 @@ const NG_BLOCK_IDB_TSOFFSET1_LE: &[u8] = &hex!(
 "
 );
 
+// IDB with a string option and integer options, and the same block as big-endian
+// if_name="eth0", if_speed=1000000000, if_tzone=-7200, if_tsresol=6, if_tsoffset=-2
+const NG_BLOCK_IDB_OPTS_LE: &[u8] = &hex!(
+    "
+01 00 00 00 48 00 00 00 01 00 00 00 00 00 00 00
+02 00 04 00 65 74 68 30 08 00 08 00 00 ca 9a 3b
+00 00 00 00 0a 00 04 00 e0 e3 ff ff 09 00 01 00
+06 00 00 00 0e 00 08 00 fe ff ff ff ff ff ff ff
+00 00 00 00 48 00 00 00
+"
+);
+const NG_BLOCK_IDB_OPTS_BE: &[u8] = &hex!(
+    "
+00 00 00 01 00 00 00 48 00 01 00 00 00 00 00 00
+00 02 00 04 65 74 68 30 00 08 00 08 00 00 00 00
+3b 9a ca 00 00 0a 00 04 ff ff e3 e0 00 09 00 01
+06 00 00 00 00 0e 00 08 ff ff ff ff ff ff ff fe
+00 00 00 00 00 00 00 48
+"
+);
+
+// IDB with an if_tsoffset option of invalid length (declared length is 5 bytes)
+const NG_BLOCK_IDB_TSOFFSET_BADLEN_LE: &[u8] = &hex!(
+    "
+01 00 00 00 24 00 00 00 01 00 00 00 00 00 00 00
+0e 00 05 00 01 02 03 04 05 ff ee dd 00 00 00 00
+24 00 00 00
+"
+);
+
+// IDBs with non-standard option lengths: if_tsresol declared as 4 bytes and
+// if_tsoffset declared as 16 bytes, both encoding if_tsresol=9 and if_tsoffset=1
+const NG_BLOCK_IDB_NONSTANDARD_LEN_BE: &[u8] = &hex!(
+    "
+00 00 00 01 00 00 00 34 00 01 00 00 00 00 00 00
+00 09 00 04 00 00 00 09 00 0e 00 10 00 00 00 00
+00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 34
+"
+);
+const NG_BLOCK_IDB_NONSTANDARD_LEN_LE: &[u8] = &hex!(
+    "
+01 00 00 00 34 00 00 00 01 00 00 00 00 00 00 00
+09 00 04 00 09 00 00 00 0e 00 10 00 01 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+34 00 00 00
+"
+);
+
 #[test]
 fn ng_block_shb_be() {
     let input = &TEST016_BE[0..=95];
@@ -156,6 +205,88 @@ fn ng_block_idb_le_tsoffset() {
     assert_eq!(block.if_tsresol, 6);
     assert_eq!(block.if_tsoffset, 1);
     assert_eq!(block.if_tsoffset(), Some(Ok(1)));
+}
+
+/// Check the values of the options of `NG_BLOCK_IDB_OPTS_LE`/`NG_BLOCK_IDB_OPTS_BE`
+fn check_idb_options(block: &InterfaceDescriptionBlock) {
+    assert_eq!(block.if_name(), Some(Ok("eth0")));
+    assert_eq!(block.if_speed(), Some(Ok(1_000_000_000)));
+    assert_eq!(block.if_tsresol(), Some(Ok(6)));
+    assert_eq!(block.if_tsoffset(), Some(Ok(-2)));
+    assert_eq!(block.if_tsresol, 6);
+    assert_eq!(block.if_tsoffset, -2);
+    // there is no helper for if_tzone, decode the option value
+    let tzone = block
+        .options
+        .iter()
+        .find(|o| o.code == OptionCode::IfTzone)
+        .expect("if_tzone option");
+    assert_eq!(tzone.as_i32(block.endian()), Ok(-7200));
+}
+
+#[test]
+fn ng_block_idb_options_be() {
+    let (i, block) = parse_interfacedescriptionblock_be(NG_BLOCK_IDB_OPTS_BE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(block.endian(), PcapNGEndianness::BigEndian);
+    check_idb_options(&block);
+}
+
+#[test]
+fn ng_block_idb_options_le() {
+    let (i, block) = parse_interfacedescriptionblock_le(NG_BLOCK_IDB_OPTS_LE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(block.endian(), PcapNGEndianness::LittleEndian);
+    check_idb_options(&block);
+}
+
+#[test]
+fn ng_block_idb_tsoffset_invalid_length() {
+    let (i, block) = parse_interfacedescriptionblock_le(NG_BLOCK_IDB_TSOFFSET_BADLEN_LE).unwrap();
+    assert!(i.is_empty());
+    // the parser decodes the first 8 octets of a non-standard length value,
+    // while the accessor still reports the declared length as invalid
+    assert_eq!(
+        block.if_tsoffset,
+        i64::from_le_bytes([1, 2, 3, 4, 5, 0xff, 0xee, 0xdd])
+    );
+    assert_eq!(
+        block.if_tsoffset(),
+        Some(Err(PcapNGOptionError::InvalidLength))
+    );
+}
+
+#[test]
+fn ng_block_idb_nonstandard_option_lengths() {
+    let (i, be) = parse_interfacedescriptionblock_be(NG_BLOCK_IDB_NONSTANDARD_LEN_BE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(be.if_tsresol, 9);
+    assert_eq!(be.if_tsoffset, 1);
+    assert_eq!(be.if_tsresol(), Some(Err(PcapNGOptionError::InvalidLength)));
+    assert_eq!(be.if_tsoffset(), Some(Err(PcapNGOptionError::InvalidLength)));
+
+    let (i, le) = parse_interfacedescriptionblock_le(NG_BLOCK_IDB_NONSTANDARD_LEN_LE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(le.if_tsresol, 9);
+    assert_eq!(le.if_tsoffset, 1);
+    assert_eq!(le.if_tsresol(), Some(Err(PcapNGOptionError::InvalidLength)));
+    assert_eq!(le.if_tsoffset(), Some(Err(PcapNGOptionError::InvalidLength)));
+}
+
+#[test]
+fn ng_block_isb_options_be() {
+    let (i, be) = parse_interfacestatisticsblock_be(NG_BLOCK_ISB_BE).unwrap();
+    assert!(i.is_empty());
+    let (i, le) = parse_interfacestatisticsblock_le(NG_BLOCK_ISB_LE).unwrap();
+    assert!(i.is_empty());
+    assert_eq!(be.endian(), PcapNGEndianness::BigEndian);
+    assert_eq!(le.endian(), PcapNGEndianness::LittleEndian);
+    // both blocks store the same values
+    assert_eq!(be.isb_starttime(), le.isb_starttime());
+    assert_eq!(be.isb_endtime(), le.isb_endtime());
+    assert_eq!(be.isb_ifdrop(), le.isb_ifdrop());
+    assert_eq!(be.isb_starttime(), Some(Ok((0x0004_C397, 0x64CA_47AA))));
+    assert_eq!(be.isb_ifdrop(), Some(Ok(10)));
 }
 
 #[test]
