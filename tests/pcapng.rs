@@ -290,6 +290,15 @@ fn ng_block_isb_options_be() {
 }
 
 #[test]
+fn ng_idb_negative_tsoffset_applied_to_timestamp() {
+    let (_, block) = parse_interfacedescriptionblock_be(NG_BLOCK_IDB_TSOFFSET_NEG_BE).unwrap();
+    let resolution = block.ts_resolution().expect("ts resolution");
+    // timestamp of the ISB test vectors: 2012-06-29 07:28:25.298858 UTC
+    let (sec, frac) = build_ts(0x0004_C397, 0x64CA_47AA, block.ts_offset(), resolution);
+    assert_eq!((sec, frac), (1340954905 - 2, 298858));
+}
+
+#[test]
 fn ng_block_spb_be() {
     let input = &TEST016_BE[1020..=1351];
     let (i, block) = parse_simplepacketblock_be(input).unwrap();

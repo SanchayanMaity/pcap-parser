@@ -27,9 +27,11 @@ pub fn build_ts_resolution(ts_resol: u8) -> Option<u64> {
 
 /// Given the timestamp parameters, return the timestamp seconds and fractional part (in resolution
 /// units)
-pub fn build_ts(ts_high: u32, ts_low: u32, ts_offset: u64, resolution: u64) -> (u32, u32) {
+///
+/// `ts_offset` is the (signed) value of the `if_tsoffset` option, in seconds
+pub fn build_ts(ts_high: u32, ts_low: u32, ts_offset: i64, resolution: u64) -> (u32, u32) {
     let ts: u64 = ((ts_high as u64) << 32) | (ts_low as u64);
-    let ts_sec = (ts_offset + (ts / resolution)) as u32;
+    let ts_sec = (ts_offset + (ts / resolution) as i64) as u32;
     let ts_fractional = (ts % resolution) as u32;
     (ts_sec, ts_fractional)
 }
@@ -38,9 +40,11 @@ pub fn build_ts(ts_high: u32, ts_low: u32, ts_offset: u64, resolution: u64) -> (
 ///
 /// The resolution is given in units per second. In pcap-ng files, it is stored in the
 /// Interface Description Block, and can be obtained using [`crate::InterfaceDescriptionBlock::ts_resolution`]
-pub fn build_ts_f64(ts_high: u32, ts_low: u32, ts_offset: u64, resolution: u64) -> f64 {
+///
+/// `ts_offset` is the (signed) value of the `if_tsoffset` option, in seconds
+pub fn build_ts_f64(ts_high: u32, ts_low: u32, ts_offset: i64, resolution: u64) -> f64 {
     let ts: u64 = ((ts_high as u64) << 32) | (ts_low as u64);
-    let ts_sec = (ts_offset + (ts / resolution)) as u32;
+    let ts_sec = (ts_offset + (ts / resolution) as i64) as u32;
     let ts_fractional = (ts % resolution) as u32;
     // XXX should we round to closest unit?
     ts_sec as f64 + ((ts_fractional as f64) / (resolution as f64))

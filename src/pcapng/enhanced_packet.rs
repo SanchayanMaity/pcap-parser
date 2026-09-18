@@ -61,7 +61,7 @@ impl EnhancedPacketBlock<'_> {
     ///
     /// Return the timestamp seconds and fractional part (in resolution units)
     #[inline]
-    pub fn decode_ts(&self, ts_offset: u64, resolution: u64) -> (u32, u32) {
+    pub fn decode_ts(&self, ts_offset: i64, resolution: u64) -> (u32, u32) {
         build_ts(self.ts_high, self.ts_low, ts_offset, resolution)
     }
 
@@ -71,7 +71,7 @@ impl EnhancedPacketBlock<'_> {
     /// These values are stored as options in the [`InterfaceDescriptionBlock`]
     /// matching the interface ID.
     #[inline]
-    pub fn decode_ts_f64(&self, ts_offset: u64, resolution: u64) -> f64 {
+    pub fn decode_ts_f64(&self, ts_offset: i64, resolution: u64) -> f64 {
         build_ts_f64(self.ts_high, self.ts_low, ts_offset, resolution)
     }
 }
