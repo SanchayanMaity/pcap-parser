@@ -502,9 +502,13 @@ impl ToVec for ProcessInformationBlock<'_> {
 
 impl ToVec for CustomBlock<'_> {
     fn fix(&mut self) {
-        if self.block_type != DCB_MAGIC && self.block_type != CB_MAGIC {
-            self.block_type = CB_MAGIC;
-        }
+        // the block type is stored as raw octets, so a block read from a big-endian section
+        // has the byte-swapped magic. Keep the copy/do-not-copy property of the block.
+        self.block_type = if self.do_not_copy() {
+            DCB_MAGIC
+        } else {
+            CB_MAGIC
+        };
         // fix length
         self.block_len1 = (16 + align32!(self.data.len())) as u32;
         self.block_len2 = self.block_len1;

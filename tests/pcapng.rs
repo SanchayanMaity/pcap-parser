@@ -760,3 +760,34 @@ fn test_pcapng_be_blocks_serialize_like_le() {
         assert_eq!(num_blocks, expected_blocks);
     }
 }
+
+#[cfg(feature = "serialize")]
+#[test]
+fn ng_block_custom_be_serialize_keeps_copy_flag() {
+    // a custom block, read from a big-endian section, must keep its block type
+    let (i, mut block) = parse_dcb_be(&TEST017_BE[136..=211]).unwrap();
+    assert!(i.is_empty());
+    let v = block.to_vec().expect("could not serialize big-endian DCB");
+    let (rem, serialized) = parse_block_le(&v).expect("could not parse serialized block");
+    assert!(rem.is_empty());
+    match serialized {
+        Block::Custom(cb) => {
+            assert_eq!(cb.block_type, DCB_MAGIC);
+            assert!(cb.do_not_copy());
+        }
+        _ => panic!("serialized block is not a custom block"),
+    }
+
+    // the same must hold for a block that may be copied
+    let (i, mut block) = parse_customblock_be(&TEST017_BE[96..=135]).unwrap();
+    assert!(i.is_empty());
+    let v = block.to_vec().expect("could not serialize big-endian CB");
+    let (_, serialized) = parse_block_le(&v).expect("could not parse serialized block");
+    match serialized {
+        Block::Custom(cb) => {
+            assert_eq!(cb.block_type, CB_MAGIC);
+            assert!(!cb.do_not_copy());
+        }
+        _ => panic!("serialized block is not a custom block"),
+    }
+}
