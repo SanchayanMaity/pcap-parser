@@ -665,3 +665,98 @@ fn test_pcapng_reader_eof() {
         Ok(_) => unreachable!(),
     }
 }
+
+/// Read a capture file to memory
+#[cfg(feature = "serialize")]
+fn read_capture(path: &str) -> Vec<u8> {
+    let mut file = File::open(path).unwrap();
+    let mut buffer = Vec::new();
+    file.read_to_end(&mut buffer).unwrap();
+    buffer
+}
+
+#[cfg(feature = "serialize")]
+#[test]
+fn ng_block_idb_be_serialize() {
+    let (_, mut block) = parse_interfacedescriptionblock_be(NG_BLOCK_IDB_OPTS_BE).unwrap();
+    check_idb_options(&block);
+
+    let v = block.to_vec().expect("could not serialize big-endian IDB");
+    let (rem, serialized) =
+        parse_interfacedescriptionblock_le(&v).expect("could not parse serialized IDB");
+    assert!(rem.is_empty());
+    // the serialized block is little-endian and holds the same values
+    assert_eq!(serialized.endian(), PcapNGEndianness::LittleEndian);
+    check_idb_options(&serialized);
+
+    // and it is identical to the serialization of the little-endian version of the block
+    let (_, mut block_le) = parse_interfacedescriptionblock_le(NG_BLOCK_IDB_OPTS_LE).unwrap();
+    assert_eq!(
+        v,
+        block_le
+            .to_vec()
+            .expect("could not serialize little-endian IDB")
+    );
+}
+
+#[cfg(feature = "serialize")]
+#[test]
+fn ng_block_isb_be_serialize() {
+    let (_, mut block) = parse_interfacestatisticsblock_be(NG_BLOCK_ISB_BE).unwrap();
+    let v = block.to_vec().expect("could not serialize big-endian ISB");
+    let (rem, serialized) =
+        parse_interfacestatisticsblock_le(&v).expect("could not parse serialized ISB");
+    assert!(rem.is_empty());
+    assert_eq!(serialized.endian(), PcapNGEndianness::LittleEndian);
+    assert_eq!(
+        serialized.isb_starttime(),
+        Some(Ok((0x0004_C397, 0x64CA_47AA)))
+    );
+    assert_eq!(serialized.isb_ifdrop(), Some(Ok(10)));
+
+    let (_, mut block_le) = parse_interfacestatisticsblock_le(NG_BLOCK_ISB_LE).unwrap();
+    assert_eq!(
+        v,
+        block_le
+            .to_vec()
+            .expect("could not serialize little-endian ISB")
+    );
+}
+
+/// Blocks read from a big-endian section must re-serialize to the same bytes as the
+/// same blocks, read from the little-endian version of the same capture
+#[cfg(feature = "serialize")]
+#[test]
+fn test_pcapng_be_blocks_serialize_like_le() {
+    // test017 is not tested here: its custom blocks contain options in the section byte
+    // order, and custom data is copied as opaque data (the split between data and options
+    // is not available)
+    let files = [
+        ("assets/test001-be.pcapng", "assets/test001-le.pcapng", 6),
+        ("assets/test016-be.pcapng", "assets/test016-le.pcapng", 9),
+    ];
+    for (be_path, le_path, expected_blocks) in files {
+        let be = read_capture(be_path);
+        let le = read_capture(le_path);
+        let (mut rem_be, mut rem_le) = (be.as_slice(), le.as_slice());
+        let mut num_blocks = 0;
+        while !rem_be.is_empty() {
+            let (r_be, mut block_be) =
+                parse_block_be(rem_be).expect("could not parse big-endian block");
+            let (r_le, mut block_le) =
+                parse_block_le(rem_le).expect("could not parse little-endian block");
+            let v_be = block_be.to_vec().expect("could not serialize block");
+            let v_le = block_le.to_vec().expect("could not serialize block");
+            assert_eq!(
+                v_be, v_le,
+                "block {} of {} differs from the serialization of {}",
+                num_blocks, be_path, le_path
+            );
+            rem_be = r_be;
+            rem_le = r_le;
+            num_blocks += 1;
+        }
+        assert!(rem_le.is_empty(), "{} has unparsed data left", le_path);
+        assert_eq!(num_blocks, expected_blocks);
+    }
+}

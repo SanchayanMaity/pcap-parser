@@ -19,9 +19,13 @@ pub trait ToVec {
     }
 
     /// Check and correct all fields: use magic, fix lengths fields and other values if possible.
+    ///
+    /// This also converts the integer option values of a block read from a big-endian section.
     fn fix(&mut self) {}
 
     /// Serialize to bytes representation (little-endian). Do not check values
+    ///
+    /// Blocks read from a big-endian section must be converted with [ToVec::fix] first.
     fn to_vec_raw(&self) -> Result<Vec<u8>, GenError>;
 }
 
@@ -140,13 +144,92 @@ impl ToVec for SectionHeaderBlock<'_> {
     }
 }
 
+// Enhanced Packet Block option codes (draft-ietf-opsawg-pcapng, section 4.6)
+const EPB_FLAGS: OptionCode = OptionCode(2);
+const EPB_DROPCOUNT: OptionCode = OptionCode(4);
+const EPB_PACKETID: OptionCode = OptionCode(5);
+const EPB_QUEUE: OptionCode = OptionCode(6);
+const EPB_PROCESSID_THREADID: OptionCode = OptionCode(8);
+
+/// Integer options of a block type, with the size of the byte-swapped unit
+///
+/// A timestamp option is made of two 32-bit words, so its unit size is 4.
+type IntegerOptions = &'static [(OptionCode, usize)];
+
+/// Integer options of the Interface Description Block
+///
+/// `if_tsoffset` is not listed: it is rewritten from the decoded field by `fix`.
+const IDB_INTEGER_OPTIONS: IntegerOptions = &[
+    (OptionCode::IfTzone, 4),
+    (OptionCode::IfSpeed, 8),
+    (OptionCode::IfTxSpeed, 8),
+    (OptionCode::IfRxSpeed, 8),
+];
+
+/// Integer options of the Interface Statistic Block
+const ISB_INTEGER_OPTIONS: IntegerOptions = &[
+    (OptionCode::IsbStartTime, 4),
+    (OptionCode::IsbEndTime, 4),
+    (OptionCode::IsbIfRecv, 8),
+    (OptionCode::IsbIfDrop, 8),
+    (OptionCode::IsbFilterAccept, 8),
+    (OptionCode::IsbOsDrop, 8),
+    (OptionCode::IsbUsrDeliv, 8),
+];
+
+/// Integer options of the Enhanced Packet Block
+const EPB_INTEGER_OPTIONS: IntegerOptions = &[
+    (EPB_FLAGS, 4),
+    (EPB_DROPCOUNT, 8),
+    (EPB_PACKETID, 8),
+    (EPB_QUEUE, 4),
+    (EPB_PROCESSID_THREADID, 8),
+];
+
+/// Re-encode the integer options of a block read from a big-endian section
+///
+/// The serializer always writes little-endian blocks, while option values are copied as raw
+/// bytes. The options listed in `int_options` are byte-swapped, including values with a
+/// non-standard declared length. All other options (strings and opaque byte sequences, for ex.
+/// `if_MACaddr`) are left unchanged.
+fn reencode_options(
+    options: &mut [PcapNGOption],
+    int_options: IntegerOptions,
+    endian: PcapNGEndianness,
+) {
+    if endian == PcapNGEndianness::LittleEndian {
+        return;
+    }
+    for opt in options.iter_mut() {
+        let unit_size = match int_options.iter().find(|(code, _)| *code == opt.code) {
+            Some((_, unit_size)) => *unit_size,
+            None => continue,
+        };
+        let mut value = match opt.as_bytes() {
+            Ok(value) => value.to_vec(),
+            Err(_) => continue,
+        };
+        // A value shorter than the spec-defined unit is invalid, but still has to be
+        // byte-swapped so it does not stay in the source byte order.
+        let unit_size = unit_size.min(value.len());
+        if unit_size == 0 {
+            continue;
+        }
+        for unit in value.chunks_exact_mut(unit_size) {
+            unit.reverse();
+        }
+        opt.value = Cow::Owned(value);
+    }
+}
+
 impl ToVec for InterfaceDescriptionBlock<'_> {
     /// Check and correct all fields: use magic, set time resolution and fix lengths fields
     fn fix(&mut self) {
         // the byte order must be read before the block type is overwritten
-        let big_endian = self.endian() == PcapNGEndianness::BigEndian;
+        let endian = self.endian();
         self.block_type = IDB_MAGIC;
         self.reserved = 0;
+        reencode_options(&mut self.options, IDB_INTEGER_OPTIONS, endian);
         // check time resolutopn
         if !self.options.iter().any(|o| o.code == OptionCode::IfTsresol) {
             let tsresol_bytes = vec![self.if_tsresol, 0, 0, 0];
@@ -165,7 +248,7 @@ impl ToVec for InterfaceDescriptionBlock<'_> {
             .iter_mut()
             .find(|o| o.code == OptionCode::IfTsoffset)
         {
-            Some(opt) if big_endian => {
+            Some(opt) if endian == PcapNGEndianness::BigEndian => {
                 opt.len = 8;
                 opt.value = Cow::Owned(tsoffset_bytes.to_vec());
             }
@@ -207,7 +290,10 @@ impl ToVec for InterfaceDescriptionBlock<'_> {
 impl ToVec for EnhancedPacketBlock<'_> {
     /// Check and correct all fields: use magic, version and fix lengths fields
     fn fix(&mut self) {
+        // the byte order must be read before the block type is overwritten
+        let endian = PcapNGEndianness::from_block_type(self.block_type, EPB_MAGIC);
         self.block_type = EPB_MAGIC;
+        reencode_options(&mut self.options, EPB_INTEGER_OPTIONS, endian);
         fix_options(&mut self.options);
         // fix length
         let length = (32 + self.data.len() + options_length(&self.options)) as u32;
@@ -302,7 +388,10 @@ impl ToVec for NameResolutionBlock<'_> {
 
 impl ToVec for InterfaceStatisticsBlock<'_> {
     fn fix(&mut self) {
+        // the endianness must be read before the block type is overwritten
+        let endian = self.endian();
         self.block_type = ISB_MAGIC;
+        reencode_options(&mut self.options, ISB_INTEGER_OPTIONS, endian);
         fix_options(&mut self.options);
         // fix length
         self.block_len1 = (24 + align32!(options_length(&self.options))) as u32;
@@ -693,6 +782,160 @@ mod tests {
         let (rem, serialized) = parse_interfacedescriptionblock_le(&v).expect("parse le");
         assert!(rem.is_empty());
         assert_eq!(serialized.if_tsoffset(), Some(Ok(42)));
+    }
+
+    fn be_option(code: OptionCode, value: Vec<u8>) -> PcapNGOption<'static> {
+        PcapNGOption {
+            code,
+            len: value.len() as u16,
+            value: Cow::Owned(value),
+        }
+    }
+
+    fn be_idb(options: Vec<PcapNGOption<'static>>) -> InterfaceDescriptionBlock<'static> {
+        InterfaceDescriptionBlock {
+            block_type: IDB_MAGIC.swap_bytes(),
+            block_len1: 0,
+            linktype: Linktype(1),
+            reserved: 0,
+            snaplen: 0,
+            options,
+            block_len2: 0,
+            if_tsresol: 6,
+            if_tsoffset: 0,
+        }
+    }
+
+    #[test]
+    fn test_serialize_idb_be_integer_options() {
+        let mut idb = be_idb(vec![
+            be_option(OptionCode::IfSpeed, 1_000_000_000_u64.to_be_bytes().to_vec()),
+            be_option(OptionCode::IfTxSpeed, 2_000_000_000_u64.to_be_bytes().to_vec()),
+            be_option(OptionCode::IfRxSpeed, 3_000_000_000_u64.to_be_bytes().to_vec()),
+            be_option(OptionCode::IfTzone, (-7200_i32).to_be_bytes().to_vec()),
+        ]);
+
+        let first = idb.to_vec().expect("serialize");
+        // converting the block type to little-endian must not change the result
+        assert_eq!(first, idb.to_vec().expect("serialize again"));
+
+        let (rem, le) = parse_interfacedescriptionblock_le(&first).expect("parse le");
+        assert!(rem.is_empty());
+        assert_eq!(le.if_speed(), Some(Ok(1_000_000_000)));
+        let tzone = le
+            .options
+            .iter()
+            .find(|o| o.code == OptionCode::IfTzone)
+            .expect("if_tzone option");
+        assert_eq!(tzone.as_i32(PcapNGEndianness::LittleEndian), Ok(-7200));
+        for (code, expected) in [
+            (OptionCode::IfTxSpeed, 2_000_000_000_u64),
+            (OptionCode::IfRxSpeed, 3_000_000_000_u64),
+        ] {
+            let opt = le.options.iter().find(|o| o.code == code).expect("option");
+            assert_eq!(opt.as_u64(PcapNGEndianness::LittleEndian), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn test_serialize_idb_be_invalid_length_integer_option() {
+        // if_speed declared with 4 bytes instead of 8: the declared value is still swapped
+        let mut idb = be_idb(vec![be_option(
+            OptionCode::IfSpeed,
+            1_u32.to_be_bytes().to_vec(),
+        )]);
+
+        let v = idb.to_vec().expect("serialize");
+        let (rem, le) = parse_interfacedescriptionblock_le(&v).expect("parse le");
+        assert!(rem.is_empty());
+        let opt = le
+            .options
+            .iter()
+            .find(|o| o.code == OptionCode::IfSpeed)
+            .expect("if_speed option");
+        assert_eq!(opt.len, 4);
+        assert_eq!(opt.value(), 1_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn test_serialize_isb_be_integer_options() {
+        let mut isb = InterfaceStatisticsBlock {
+            block_type: ISB_MAGIC.swap_bytes(),
+            block_len1: 0,
+            if_id: 0,
+            ts_high: 0x0004_C397,
+            ts_low: 0x64CA_47AA,
+            options: vec![
+                be_option(
+                    OptionCode::IsbStartTime,
+                    [0x00, 0x04, 0xC3, 0x97, 0x64, 0xCA, 0x47, 0xAA].to_vec(),
+                ),
+                be_option(
+                    OptionCode::IsbEndTime,
+                    [0x00, 0x04, 0xC3, 0x97, 0x64, 0xCA, 0x4B, 0x92].to_vec(),
+                ),
+                be_option(OptionCode::IsbIfRecv, 11_u64.to_be_bytes().to_vec()),
+                be_option(OptionCode::IsbIfDrop, 12_u64.to_be_bytes().to_vec()),
+                be_option(OptionCode::IsbFilterAccept, 13_u64.to_be_bytes().to_vec()),
+                be_option(OptionCode::IsbOsDrop, 14_u64.to_be_bytes().to_vec()),
+                be_option(OptionCode::IsbUsrDeliv, 15_u64.to_be_bytes().to_vec()),
+            ],
+            block_len2: 0,
+        };
+
+        let v = isb.to_vec().expect("serialize");
+        let (rem, le) = parse_interfacestatisticsblock_le(&v).expect("parse le");
+        assert!(rem.is_empty());
+        assert_eq!(le.isb_starttime(), Some(Ok((0x0004_C397, 0x64CA_47AA))));
+        assert_eq!(le.isb_endtime(), Some(Ok((0x0004_C397, 0x64CA_4B92))));
+        assert_eq!(le.isb_ifrecv(), Some(Ok(11)));
+        assert_eq!(le.isb_ifdrop(), Some(Ok(12)));
+        assert_eq!(le.isb_filteraccept(), Some(Ok(13)));
+        assert_eq!(le.isb_osdrop(), Some(Ok(14)));
+        assert_eq!(le.isb_usrdeliv(), Some(Ok(15)));
+    }
+
+    #[test]
+    fn test_serialize_epb_be_integer_options() {
+        let data = [0xde, 0xad, 0xbe, 0xef];
+        let mut epb = EnhancedPacketBlock {
+            block_type: EPB_MAGIC.swap_bytes(),
+            block_len1: 0,
+            if_id: 0,
+            ts_high: 0,
+            ts_low: 0,
+            caplen: data.len() as u32,
+            origlen: data.len() as u32,
+            data: &data,
+            options: vec![
+                be_option(super::EPB_FLAGS, 256_u32.to_be_bytes().to_vec()),
+                be_option(super::EPB_DROPCOUNT, 258_u64.to_be_bytes().to_vec()),
+                be_option(super::EPB_PACKETID, 259_u64.to_be_bytes().to_vec()),
+                be_option(super::EPB_QUEUE, 260_u32.to_be_bytes().to_vec()),
+                be_option(
+                    super::EPB_PROCESSID_THREADID,
+                    261_u64.to_be_bytes().to_vec(),
+                ),
+            ],
+            block_len2: 0,
+        };
+
+        let v = epb.to_vec().expect("serialize");
+        let (rem, le) = parse_enhancedpacketblock_le(&v).expect("parse le");
+        assert!(rem.is_empty());
+        for (code, expected) in [
+            (super::EPB_FLAGS, 256_u32.to_le_bytes().to_vec()),
+            (super::EPB_DROPCOUNT, 258_u64.to_le_bytes().to_vec()),
+            (super::EPB_PACKETID, 259_u64.to_le_bytes().to_vec()),
+            (super::EPB_QUEUE, 260_u32.to_le_bytes().to_vec()),
+            (
+                super::EPB_PROCESSID_THREADID,
+                261_u64.to_le_bytes().to_vec(),
+            ),
+        ] {
+            let opt = le.options.iter().find(|o| o.code == code).expect("option");
+            assert_eq!(opt.value(), expected.as_slice());
+        }
     }
 
     #[test]
